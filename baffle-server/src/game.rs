@@ -69,6 +69,9 @@ pub struct GameState {
     pub mode: Mode,
     pub board_size: usize,
     pub cancel_shared_words: bool,
+    /// Minimum word length that scores in this game. 3 is the default rule;
+    /// 4 is the "longer only" rule.
+    pub min_word_length: usize,
     pub board: Option<Board>,
     pub players: Vec<Player>,
     pub duration_secs: u64,
@@ -88,6 +91,7 @@ pub struct ClientState {
     pub mode: Mode,
     pub board_size: usize,
     pub cancel_shared_words: bool,
+    pub min_word_length: usize,
     pub board: Option<Board>,
     pub duration_secs: u64,
     pub ends_at_ms: Option<u64>,
@@ -120,6 +124,8 @@ pub enum ClientAction {
         board_size: usize,
         duration_secs: u64,
         cancel_shared_words: bool,
+        #[serde(default)]
+        min_word_length: usize,
     },
     SubmitWord {
         word: String,
@@ -142,6 +148,7 @@ pub enum ActionError {
     NotEnoughPlayers,
     WrongPhase,
     InvalidWord,
+    TooShort,
     NotAWord,
     NotOnBoard,
     DuplicateWord,
@@ -159,6 +166,7 @@ impl std::fmt::Display for ActionError {
             ActionError::NotEnoughPlayers => "NotEnoughPlayers",
             ActionError::WrongPhase => "WrongPhase",
             ActionError::InvalidWord => "InvalidWord",
+            ActionError::TooShort => "TooShort",
             ActionError::NotAWord => "NotAWord",
             ActionError::NotOnBoard => "NotOnBoard",
             ActionError::DuplicateWord => "DuplicateWord",
@@ -177,6 +185,7 @@ impl GameState {
             mode: Mode::Party,
             board_size: 4,
             cancel_shared_words: false,
+            min_word_length: 3,
             board: None,
             players: Vec::new(),
             duration_secs: 180,
@@ -246,6 +255,7 @@ impl GameState {
         board_size: usize,
         duration_secs: u64,
         cancel_shared_words: bool,
+        min_word_length: usize,
     ) -> Result<(), ActionError> {
         if seat != 0 {
             return Err(ActionError::NotHost);
@@ -256,13 +266,17 @@ impl GameState {
         if self.players.is_empty() {
             return Err(ActionError::NotEnoughPlayers);
         }
-        if !matches!(board_size, 4..=6) || !matches!(duration_secs, 30 | 60 | 90 | 120 | 180) {
+        if !matches!(board_size, 4..=6)
+            || !matches!(duration_secs, 30 | 60 | 90 | 120 | 180)
+            || !matches!(min_word_length, 3 | 4)
+        {
             return Err(ActionError::InvalidSettings);
         }
         self.mode = mode;
         self.board_size = board_size;
         self.duration_secs = duration_secs;
         self.cancel_shared_words = cancel_shared_words;
+        self.min_word_length = min_word_length;
         self.board = Some(make_board(self.board_size));
         self.possible_words = None;
         self.perfect_score = None;
@@ -316,6 +330,10 @@ impl GameState {
         if word.len() < 3 || word.len() > 25 || !word.bytes().all(|b| b.is_ascii_alphabetic()) {
             self.players[seat].attempts.invalid += 1;
             return Err(ActionError::InvalidWord);
+        }
+        if word.len() < self.min_word_length {
+            self.players[seat].attempts.invalid += 1;
+            return Err(ActionError::TooShort);
         }
         let board = self.board.as_ref().ok_or(ActionError::WrongPhase)?;
         if !words::is_word(&word) {
@@ -376,6 +394,7 @@ impl GameState {
             mode: self.mode,
             board_size: self.board_size,
             cancel_shared_words: self.cancel_shared_words,
+            min_word_length: self.min_word_length,
             board: self.board.clone(),
             duration_secs: self.duration_secs,
             ends_at_ms: self.ends_at_ms,
@@ -416,7 +435,7 @@ impl GameState {
             self.perfect_score = Some(0);
             return;
         };
-        let possible_words: Vec<_> = words::possible_words(board)
+        let possible_words: Vec<_> = words::possible_words_min_length(board, self.min_word_length)
             .into_iter()
             .map(|word| FoundWord {
                 points: score_word(
@@ -613,7 +632,30 @@ mod tests {
     use rand::{rngs::StdRng, SeedableRng};
 
     fn start_game(game: &mut GameState, seat: usize, mode: Mode, cancel_shared_words: bool) {
-        game.start(seat, mode, 4, 60, cancel_shared_words).unwrap();
+        game.start(seat, mode, 4, 60, cancel_shared_words, 3).unwrap();
+    }
+
+    #[test]
+    fn longer_only_rule_rejects_three_letter_words() {
+        let mut game = GameState::new(2);
+        let (seat, _) = game.join("Tester").unwrap();
+        game.start(seat, Mode::Party, 4, 60, false, 4).unwrap();
+        assert_eq!(game.min_word_length, 4);
+        game.board = Some(Board {
+            size: 2,
+            letters: vec!["S".into(), "U".into(), "E".into(), "X".into()],
+        });
+        assert!(matches!(
+            game.submit_word(seat, "SUE"),
+            Err(ActionError::TooShort)
+        ));
+        assert_eq!(game.players[seat].attempts.invalid, 1);
+        let mut fresh = GameState::new(1);
+        let (fresh_seat, _) = fresh.join("Tester").unwrap();
+        assert!(matches!(
+            fresh.start(fresh_seat, Mode::Party, 4, 60, false, 5),
+            Err(ActionError::InvalidSettings)
+        ));
     }
 
     #[test]
@@ -781,14 +823,14 @@ mod tests {
     fn validates_configurable_board_and_timer() {
         let mut game = GameState::new(1);
         let (seat, _) = game.join("Tester").unwrap();
-        game.start(seat, Mode::Party, 6, 120, false).unwrap();
+        game.start(seat, Mode::Party, 6, 120, false, 3).unwrap();
         assert_eq!(game.board_size, 6);
         assert_eq!(game.board.as_ref().unwrap().letters.len(), 36);
         assert_eq!(game.duration_secs, 120);
         let mut invalid = GameState::new(1);
         let (invalid_seat, _) = invalid.join("Tester").unwrap();
         assert!(matches!(
-            invalid.start(invalid_seat, Mode::Classic, 7, 180, true),
+            invalid.start(invalid_seat, Mode::Classic, 7, 180, true, 3),
             Err(ActionError::InvalidSettings)
         ));
     }

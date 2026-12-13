@@ -40,11 +40,15 @@ pub fn is_word(word: &str) -> bool {
 }
 
 pub fn possible_words(board: &Board) -> Vec<String> {
+    possible_words_min_length(board, 3)
+}
+
+pub fn possible_words_min_length(board: &Board, min_length: usize) -> Vec<String> {
     let mut found = HashSet::new();
     let mut used = vec![false; board.letters.len()];
     let mut current = String::new();
     for start in 0..board.letters.len() {
-        collect_from(board, start, &mut current, &mut used, &mut found);
+        collect_from(board, start, &mut current, &mut used, &mut found, min_length);
     }
     let mut words: Vec<_> = found.into_iter().collect();
     words.sort_by(|left, right| left.len().cmp(&right.len()).then_with(|| left.cmp(right)));
@@ -57,6 +61,7 @@ fn collect_from(
     current: &mut String,
     used: &mut [bool],
     found: &mut HashSet<String>,
+    min_length: usize,
 ) {
     if used[index] {
         return;
@@ -67,7 +72,7 @@ fn collect_from(
         current.truncate(original_length);
         return;
     }
-    if current.len() >= 3 && dictionary().contains(current.as_str()) {
+    if current.len() >= min_length && dictionary().contains(current.as_str()) {
         found.insert(current.clone());
     }
     if current.len() < 25 {
@@ -87,7 +92,7 @@ fn collect_from(
                     && next_col < board.size as i32
                 {
                     let next = next_row as usize * board.size + next_col as usize;
-                    collect_from(board, next, current, used, found);
+                    collect_from(board, next, current, used, found, min_length);
                 }
             }
         }

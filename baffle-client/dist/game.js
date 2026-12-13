@@ -16,6 +16,7 @@ const modeSelect = $('mode-select');
 const boardSizeSelect = $('board-size-select');
 const timerSelect = $('timer-select');
 const cancelSharedToggle = $('cancel-shared-toggle');
+const longerOnlyToggle = $('longer-only-toggle');
 const modeDescription = $('mode-description');
 const boardEl = $('board');
 const boardWrap = $('board-wrap');
@@ -92,7 +93,7 @@ function connect(code) {
     socket.addEventListener('message', event => {
         const message = JSON.parse(event.data);
         if ('Err' in message) {
-            const submissionErrors = ['NotAWord', 'NotOnBoard', 'DuplicateWord', 'InvalidWord', 'GameOver'];
+            const submissionErrors = ['NotAWord', 'NotOnBoard', 'DuplicateWord', 'InvalidWord', 'TooShort', 'GameOver'];
             const rejectedWord = state?.phase === 'playing' && submissionErrors.includes(message.Err) ? pendingWords.shift() : undefined;
             const tracedWord = rejectedWord?.toUpperCase();
             const labels = {
@@ -104,6 +105,7 @@ function connect(code) {
                 NotOnBoard: tracedWord ? `${tracedWord} is not a connected path.` : 'Those letters are not connected on the grid.',
                 DuplicateWord: tracedWord ? `${tracedWord} was already found — try another!` : 'Already found — try another!',
                 InvalidWord: tracedWord ? `${tracedWord} needs to be 3–25 letters.` : 'Words need 3–25 letters.',
+                TooShort: tracedWord ? `${tracedWord} is too short — try 4+ letters.` : 'Too short — this mode needs 4+ letters.',
                 InvalidSettings: 'Choose a 4×4–6×6 board and a listed timer.',
                 GameOver: 'Time is up!'
             };
@@ -580,7 +582,7 @@ async function fetchJson(path) {
     return response.json();
 }
 function settingsLabel(settings) {
-    return `${settings.mode === 'party' ? 'Party' : 'Classic'} · ${settings.board_size}×${settings.board_size} · ${formatDuration(settings.duration_secs)} · shared ${settings.cancel_shared_words ? 'cancel' : 'score'}`;
+    return `${settings.mode === 'party' ? 'Party' : 'Classic'} · ${settings.board_size}×${settings.board_size} · ${formatDuration(settings.duration_secs)} · shared ${settings.cancel_shared_words ? 'cancel' : 'score'}${settings.min_word_length && settings.min_word_length >= 4 ? ' · 4+' : ''}`;
 }
 function formatDuration(seconds) { return seconds >= 60 && seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`; }
 function formatDate(timestamp) { return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(timestamp)); }
@@ -755,7 +757,8 @@ startButton.addEventListener('click', () => send({
     mode: modeSelect.value,
     board_size: Number(boardSizeSelect.value),
     duration_secs: Number(timerSelect.value),
-    cancel_shared_words: cancelSharedToggle.checked
+    cancel_shared_words: cancelSharedToggle.checked,
+    min_word_length: longerOnlyToggle.checked ? 4 : 3
 }));
 modeSelect.addEventListener('change', () => {
     const party = modeSelect.value === 'party';

@@ -179,11 +179,12 @@ async fn handle_message(
                     board_size,
                     duration_secs,
                     cancel_shared_words,
+                    min_word_length,
                 } => {
                     started = true;
                     let result = room
                         .state
-                        .start(seat, mode, board_size, duration_secs, cancel_shared_words)
+                        .start(seat, mode, board_size, duration_secs, cancel_shared_words, min_word_length)
                         .map(|_| SubmissionResult {
                             points: 0,
                             shared_cancelled: false,
@@ -332,7 +333,7 @@ fn player_stats(name: &str, database: &State<Arc<Database>>) -> ApiResult<db::Pl
     }
 }
 
-#[get("/api/stats/leaderboard?<limit>&<metric>&<mode>&<board_size>&<duration_secs>&<cancel_shared_words>")]
+#[get("/api/stats/leaderboard?<limit>&<metric>&<mode>&<board_size>&<duration_secs>&<cancel_shared_words>&<min_word_length>")]
 fn leaderboard(
     limit: Option<usize>,
     metric: Option<&str>,
@@ -340,6 +341,7 @@ fn leaderboard(
     board_size: Option<usize>,
     duration_secs: Option<u64>,
     cancel_shared_words: Option<bool>,
+    min_word_length: Option<usize>,
     database: &State<Arc<Database>>,
 ) -> ApiResult<Vec<db::LeaderboardEntry>> {
     let metric = metric.unwrap_or("efficiency");
@@ -357,6 +359,7 @@ fn leaderboard(
             board_size,
             duration_secs,
             cancel_shared_words,
+            min_word_length,
         })
         .map(Json)
         .map_err(|error| api_error(Status::InternalServerError, error))

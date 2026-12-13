@@ -5,10 +5,10 @@ interface Board { size: number; letters: string[]; }
 interface FoundWord { word: string; points: number; submitted_ms?: number; }
 interface RecentFind { player: string; word: string; points: number; word_length: number; at_ms: number; }
 interface Player { seat: number; name: string; score: number; word_count: number; connected: boolean; is_me: boolean; words?: FoundWord[]; }
-interface GameState { phase: Phase; mode: Mode; board_size: number; cancel_shared_words: boolean; board: Board | null; duration_secs: number; ends_at_ms: number | null; my_seat: number; my_score: number; my_words: FoundWord[]; possible_words?: FoundWord[]; perfect_score?: number; recent_activity?: RecentFind[]; players: Player[]; game_record_id?: number | null; }
+interface GameState { phase: Phase; mode: Mode; board_size: number; cancel_shared_words: boolean; min_word_length?: number; board: Board | null; duration_secs: number; ends_at_ms: number | null; my_seat: number; my_score: number; my_words: FoundWord[]; possible_words?: FoundWord[]; perfect_score?: number; recent_activity?: RecentFind[]; players: Player[]; game_record_id?: number | null; }
 interface AcceptedWord { word_accepted: boolean; points: number; shared_cancelled: boolean; unique_bonus: boolean; }
 interface Room { code: string; players: string[]; player_count: number; max_players: number; }
-interface GameSettings { mode: Mode; board_size: number; duration_secs: number; cancel_shared_words: boolean; }
+interface GameSettings { mode: Mode; board_size: number; duration_secs: number; cancel_shared_words: boolean; min_word_length?: number; }
 interface GameSummary { id: number; room_code: string; series_id: string; round_number: number; finished_at_ms: number; settings: GameSettings; player_count: number; winners: string[]; winning_score: number; perfect_score: number; }
 interface StoredWord { word: string; points: number; word_length: number; submitted_ms: number; finder_count: number; is_shared: boolean; unique_bonus: boolean; }
 interface StoredPlayer { seat: number; name: string; final_score: number; placement: number; accepted_words: number; scoring_words: number; canceled_words: number; canceled_points: number; total_attempts: number; not_a_word_attempts: number; not_on_board_attempts: number; duplicate_attempts: number; invalid_attempts: number; words: StoredWord[]; }
@@ -36,6 +36,7 @@ const modeSelect = $('mode-select') as HTMLSelectElement;
 const boardSizeSelect = $('board-size-select') as HTMLSelectElement;
 const timerSelect = $('timer-select') as HTMLSelectElement;
 const cancelSharedToggle = $('cancel-shared-toggle') as HTMLInputElement;
+const longerOnlyToggle = $('longer-only-toggle') as HTMLInputElement;
 const modeDescription = $('mode-description');
 const boardEl = $('board');
 const boardWrap = $('board-wrap');
@@ -112,7 +113,7 @@ function connect(code: string): void {
   socket.addEventListener('message', event => {
     const message = JSON.parse(event.data) as GameState | { Err: string } | AcceptedWord | { rematch_code: string };
     if ('Err' in message) {
-      const submissionErrors = ['NotAWord', 'NotOnBoard', 'DuplicateWord', 'InvalidWord', 'GameOver'];
+      const submissionErrors = ['NotAWord', 'NotOnBoard', 'DuplicateWord', 'InvalidWord', 'TooShort', 'GameOver'];
       const rejectedWord = state?.phase === 'playing' && submissionErrors.includes(message.Err) ? pendingWords.shift() : undefined;
       const tracedWord = rejectedWord?.toUpperCase();
       const labels: Record<string, string> = {
@@ -124,6 +125,7 @@ function connect(code: string): void {
         NotOnBoard: tracedWord ? `${tracedWord} is not a connected path.` : 'Those letters are not connected on the grid.',
         DuplicateWord: tracedWord ? `${tracedWord} was already found — try another!` : 'Already found — try another!',
         InvalidWord: tracedWord ? `${tracedWord} needs to be 3–25 letters.` : 'Words need 3–25 letters.',
+        TooShort: tracedWord ? `${tracedWord} is too short — try 4+ letters.` : 'Too short — this mode needs 4+ letters.',
         InvalidSettings: 'Choose a 4×4–6×6 board and a listed timer.',
         GameOver: 'Time is up!'
       };
@@ -507,7 +509,7 @@ async function fetchJson<T>(path: string): Promise<T> {
 }
 
 function settingsLabel(settings: GameSettings): string {
-  return `${settings.mode === 'party' ? 'Party' : 'Classic'} · ${settings.board_size}×${settings.board_size} · ${formatDuration(settings.duration_secs)} · shared ${settings.cancel_shared_words ? 'cancel' : 'score'}`;
+  return `${settings.mode === 'party' ? 'Party' : 'Classic'} · ${settings.board_size}×${settings.board_size} · ${formatDuration(settings.duration_secs)} · shared ${settings.cancel_shared_words ? 'cancel' : 'score'}${settings.min_word_length && settings.min_word_length >= 4 ? ' · 4+' : ''}`;
 }
 
 function formatDuration(seconds: number): string { return seconds >= 60 && seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`; }
@@ -678,7 +680,8 @@ startButton.addEventListener('click', () => send({
   mode: modeSelect.value,
   board_size: Number(boardSizeSelect.value),
   duration_secs: Number(timerSelect.value),
-  cancel_shared_words: cancelSharedToggle.checked
+  cancel_shared_words: cancelSharedToggle.checked,
+  min_word_length: longerOnlyToggle.checked ? 4 : 3
 }));
 modeSelect.addEventListener('change', () => {
   const party = modeSelect.value === 'party';

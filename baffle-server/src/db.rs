@@ -17,6 +17,7 @@ pub struct GameSettings {
     pub board_size: usize,
     pub duration_secs: u64,
     pub cancel_shared_words: bool,
+    pub min_word_length: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -159,6 +160,7 @@ pub struct LeaderboardFilter<'a> {
     pub board_size: Option<usize>,
     pub duration_secs: Option<u64>,
     pub cancel_shared_words: Option<bool>,
+    pub min_word_length: Option<usize>,
 }
 
 impl Database {
@@ -212,9 +214,9 @@ impl Database {
         transaction.execute(
             "INSERT OR IGNORE INTO games
              (room_code, series_id, round_number, started_at_ms, finished_at_ms, mode,
-              board_size, duration_secs, cancel_shared_words, board_json,
+              board_size, duration_secs, cancel_shared_words, min_word_length, board_json,
               possible_words_json, perfect_score, player_count, rules_version, dictionary_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, 1)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, 1)",
             params![
                 room_code,
                 series_id,
@@ -225,6 +227,7 @@ impl Database {
                 state.board_size as i64,
                 state.duration_secs as i64,
                 state.cancel_shared_words,
+                state.min_word_length as i64,
                 board_json,
                 possible_words_json,
                 state.perfect_score.unwrap_or(0) as i64,
@@ -344,7 +347,7 @@ impl Database {
             .map_err(|_| "database lock poisoned")?;
         let mut statement = connection.prepare(
             "SELECT room_code, series_id, round_number, started_at_ms, finished_at_ms,
-                    mode, board_size, duration_secs, cancel_shared_words, board_json,
+                    mode, board_size, duration_secs, cancel_shared_words, min_word_length, board_json,
                     possible_words_json, perfect_score
              FROM games WHERE id = ?1",
         )?;
@@ -360,9 +363,10 @@ impl Database {
                     row.get::<_, i64>(6)?,
                     row.get::<_, i64>(7)?,
                     row.get::<_, bool>(8)?,
-                    row.get::<_, String>(9)?,
+                    row.get::<_, i64>(9)?,
                     row.get::<_, String>(10)?,
-                    row.get::<_, i64>(11)?,
+                    row.get::<_, String>(11)?,
+                    row.get::<_, i64>(12)?,
                 ))
             })
             .optional()?;
@@ -376,6 +380,7 @@ impl Database {
             board_size,
             duration_secs,
             cancel_shared_words,
+            min_word_length,
             board_json,
             possible_words_json,
             perfect_score,
@@ -383,6 +388,7 @@ impl Database {
         else {
             return Ok(None);
         };
+        let min_word_length = min_word_length as usize;
         drop(statement);
 
         let mut player_statement = connection.prepare(
@@ -456,6 +462,7 @@ impl Database {
                 board_size: board_size as usize,
                 duration_secs: duration_secs as u64,
                 cancel_shared_words,
+                min_word_length,
             },
             board: serde_json::from_str(&board_json)?,
             possible_words: serde_json::from_str(&possible_words_json)?,
@@ -471,12 +478,13 @@ impl Database {
             .map_err(|_| "database lock poisoned")?;
         let mut statement = connection.prepare(
             "SELECT gp.name, gp.final_score, g.id, g.finished_at_ms, g.mode,
-                    g.board_size, g.duration_secs, g.cancel_shared_words, g.perfect_score
+                    g.board_size, g.duration_secs, g.cancel_shared_words, g.min_word_length,
+                    g.perfect_score
              FROM game_players gp JOIN games g ON g.id = gp.game_id",
         )?;
         let rows = statement.query_map([], |row| {
             let score = row.get::<_, i64>(1)? as u32;
-            let perfect = row.get::<_, i64>(8)? as u32;
+            let perfect = row.get::<_, i64>(9)? as u32;
             Ok(LeaderboardEntry {
                 rank: 0,
                 name: row.get(0)?,
@@ -489,6 +497,7 @@ impl Database {
                     board_size: row.get::<_, i64>(5)? as usize,
                     duration_secs: row.get::<_, i64>(6)? as u64,
                     cancel_shared_words: row.get(7)?,
+                    min_word_length: row.get::<_, i64>(8)? as usize,
                 },
             })
         })?;
@@ -504,6 +513,9 @@ impl Database {
                 && filter
                     .cancel_shared_words
                     .is_none_or(|cancel| entry.settings.cancel_shared_words == cancel)
+                && filter
+                    .min_word_length
+                    .is_none_or(|min_length| entry.settings.min_word_length == min_length)
         });
         if filter.metric == "score" {
             entries.sort_by(|a, b| {
@@ -668,6 +680,7 @@ fn migrate(connection: &Connection) -> DbResult<()> {
             board_size INTEGER NOT NULL,
             duration_secs INTEGER NOT NULL,
             cancel_shared_words INTEGER NOT NULL,
+            min_word_length INTEGER NOT NULL DEFAULT 3,
             board_json TEXT NOT NULL,
             possible_words_json TEXT NOT NULL,
             perfect_score INTEGER NOT NULL,
@@ -714,7 +727,7 @@ fn migrate(connection: &Connection) -> DbResult<()> {
          CREATE INDEX IF NOT EXISTS idx_game_players_score ON game_players(final_score DESC);
          CREATE INDEX IF NOT EXISTS idx_player_words_word ON player_words(word);
          UPDATE games SET mode = 'party' WHERE mode = 'netflix';
-         PRAGMA user_version = 2;",
+         PRAGMA user_version = 3;",
     )?;
     Ok(())
 }
@@ -722,7 +735,7 @@ fn migrate(connection: &Connection) -> DbResult<()> {
 fn load_game_summaries(connection: &Connection, limit: usize) -> DbResult<Vec<GameSummary>> {
     let mut statement = connection.prepare(
         "SELECT id, room_code, series_id, round_number, finished_at_ms, mode, board_size,
-                duration_secs, cancel_shared_words, player_count, perfect_score
+                duration_secs, cancel_shared_words, min_word_length, player_count, perfect_score
          FROM games ORDER BY finished_at_ms DESC LIMIT ?1",
     )?;
     let rows = statement.query_map([limit as i64], |row| {
@@ -738,6 +751,7 @@ fn load_game_summaries(connection: &Connection, limit: usize) -> DbResult<Vec<Ga
             row.get::<_, bool>(8)?,
             row.get::<_, i64>(9)?,
             row.get::<_, i64>(10)?,
+            row.get::<_, i64>(11)?,
         ))
     })?;
     let mut games = Vec::new();
@@ -752,6 +766,7 @@ fn load_game_summaries(connection: &Connection, limit: usize) -> DbResult<Vec<Ga
             size,
             duration,
             cancel,
+            min_word_length,
             player_count,
             perfect,
         ) = row?;
@@ -777,6 +792,7 @@ fn load_game_summaries(connection: &Connection, limit: usize) -> DbResult<Vec<Ga
                 board_size: size as usize,
                 duration_secs: duration as u64,
                 cancel_shared_words: cancel,
+                min_word_length: min_word_length as usize,
             },
             player_count: player_count as usize,
             winners,
@@ -816,7 +832,7 @@ fn load_player_games(
     let mut statement = connection.prepare(
         "SELECT gp.game_id, g.finished_at_ms, gp.final_score, gp.placement, g.player_count,
                 gp.accepted_words, g.perfect_score, g.mode, g.board_size, g.duration_secs,
-                g.cancel_shared_words
+                g.cancel_shared_words, g.min_word_length
          FROM game_players gp JOIN games g ON g.id = gp.game_id
          WHERE gp.name_lower = ?1 ORDER BY g.finished_at_ms DESC LIMIT ?2",
     )?;
@@ -837,6 +853,7 @@ fn load_player_games(
                     board_size: row.get::<_, i64>(8)? as usize,
                     duration_secs: row.get::<_, i64>(9)? as u64,
                     cancel_shared_words: row.get(10)?,
+                    min_word_length: row.get::<_, i64>(11)? as usize,
                 },
             })
         })?
@@ -846,13 +863,13 @@ fn load_player_games(
 
 fn load_config_stats(connection: &Connection, name: &str) -> DbResult<Vec<ConfigStats>> {
     let mut statement = connection.prepare(
-        "SELECT g.mode, g.board_size, g.duration_secs, g.cancel_shared_words, COUNT(*),
-                SUM(CASE WHEN gp.placement = 1 THEN 1 ELSE 0 END), AVG(gp.final_score),
+        "SELECT g.mode, g.board_size, g.duration_secs, g.cancel_shared_words, g.min_word_length,
+                COUNT(*), SUM(CASE WHEN gp.placement = 1 THEN 1 ELSE 0 END), AVG(gp.final_score),
                 MAX(gp.final_score), AVG(CASE WHEN g.perfect_score > 0
                     THEN gp.final_score * 100.0 / g.perfect_score ELSE 0 END)
          FROM game_players gp JOIN games g ON g.id = gp.game_id
          WHERE gp.name_lower = ?1
-         GROUP BY g.mode, g.board_size, g.duration_secs, g.cancel_shared_words
+         GROUP BY g.mode, g.board_size, g.duration_secs, g.cancel_shared_words, g.min_word_length
          ORDER BY COUNT(*) DESC",
     )?;
     let stats = statement
@@ -861,20 +878,22 @@ fn load_config_stats(connection: &Connection, name: &str) -> DbResult<Vec<Config
             let size: i64 = row.get(1)?;
             let duration: i64 = row.get(2)?;
             let cancel: bool = row.get(3)?;
+            let min_word_length: i64 = row.get(4)?;
             Ok(ConfigStats {
                 label: format!(
-                    "{} · {}×{} · {}s · shared {}",
+                    "{} · {}×{} · {}s · shared {}{}",
                     mode_label(&mode),
                     size,
                     size,
                     duration,
-                    if cancel { "cancel" } else { "score" }
+                    if cancel { "cancel" } else { "score" },
+                    if min_word_length >= 4 { " · 4+ letters" } else { "" }
                 ),
-                games: row.get::<_, i64>(4)? as usize,
-                wins: row.get::<_, i64>(5)? as usize,
-                avg_score: row.get(6)?,
-                high_score: row.get::<_, i64>(7)? as u32,
-                avg_efficiency: row.get(8)?,
+                games: row.get::<_, i64>(5)? as usize,
+                wins: row.get::<_, i64>(6)? as usize,
+                avg_score: row.get(7)?,
+                high_score: row.get::<_, i64>(8)? as u32,
+                avg_efficiency: row.get(9)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -960,6 +979,7 @@ mod tests {
         game.board_size = 4;
         game.duration_secs = 60;
         game.cancel_shared_words = cancel_shared;
+        game.min_word_length = 3;
         game.board = Some(Board {
             size: 4,
             letters: "ABCDEFGHIJKLMNOP"
